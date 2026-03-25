@@ -4,6 +4,9 @@ import numpy as np
 import random
 import math
 import sys
+import datetime
+import json
+import os
 
 class Particle:
     """A simple particle class for explosion effects."""
@@ -31,10 +34,10 @@ class Particle:
             # Fade out by reducing radius logic or color (simulated here by size)
             # Ensure color is in (B, G, R) format for OpenCV
             current_size = int(self.size * self.life)
-            
+
             # Create a tuple for the color (B, G, R)
             bgr_color = (self.color[0], self.color[1], self.color[2])
-            
+
             if current_size > 0:
                 cv2.circle(img, (int(self.x), int(self.y)), current_size, bgr_color, -1)
 
@@ -44,9 +47,23 @@ class FlappyHandGame:
         # Screen settings
         self.width = 640
         self.height = 480
-        
+
+        # Determine day of week for dynamic color and difficulty
+        self.day_of_week = datetime.datetime.now().weekday()
+
+        # Dynamic Sky Color based on day of week
+        sky_colors = [
+            (135, 206, 235), # Mon: Sky Blue
+            (200, 150, 100), # Tue: Warm Tone
+            (100, 200, 150), # Wed: Greenish
+            (150, 100, 200), # Thu: Purplish
+            (255, 180, 180), # Fri: Pinkish
+            (180, 180, 255), # Sat: Light Blue
+            (255, 220, 130)  # Sun: Golden/Sunrise
+        ]
+
         # Game Colors (B, G, R) - Ensure colors are BGR for OpenCV
-        self.COLOR_SKY = (135, 206, 235)      # Sky Blue
+        self.COLOR_SKY = sky_colors[self.day_of_week]
         self.COLOR_PIPE = (50, 205, 50)      # Lime Green
         self.COLOR_PIPE_DARK = (34, 139, 34)
         self.COLOR_PIPE_LIGHT = (144, 238, 144)
@@ -55,14 +72,18 @@ class FlappyHandGame:
         self.COLOR_WING = (255, 240, 200)    # Light Yellow/White
         self.COLOR_TEXT = (255, 255, 255)
         self.COLOR_GROUND = (222, 203, 118)  # Sandy/Ground color
-        
+
         # Game Constants
         self.BIRD_X = 100
         self.BIRD_RADIUS = 20
         self.PIPE_WIDTH = 70
         self.PIPE_GAP = 170
-        self.BASE_SPEED = 15
-        self.SMOOTHING = 0.25 
+        # Dynamic difficulty: faster base speed later in the week
+        self.BASE_SPEED = 10 + self.day_of_week
+        self.SMOOTHING = 0.25
+
+        self.high_score_file = "daily_high_score.json"
+        self.daily_high_score = self.load_high_score()
 
         # Setup Camera
         self.cap = cv2.VideoCapture(0)
@@ -73,7 +94,7 @@ class FlappyHandGame:
             # Added sys.exit() for robust failure, otherwise the traceback will still occur in run().
             self.cap.release()
             sys.exit("Webcam failed to open.")
-            
+
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
 
@@ -92,9 +113,32 @@ class FlappyHandGame:
         self.particles = []
         self.flash_timer = 0
         self.ground_offset = 0
-        
+
         # Game State
         self.reset_game()
+
+    def load_high_score(self):
+        today = datetime.date.today().isoformat()
+        if os.path.exists(self.high_score_file):
+            try:
+                with open(self.high_score_file, "r") as f:
+                    data = json.load(f)
+                    if data.get("date") == today:
+                        return data.get("score", 0)
+            except Exception:
+                pass
+        return 0
+
+    def save_high_score(self, score):
+        today = datetime.date.today().isoformat()
+        if score > self.daily_high_score:
+            self.daily_high_score = score
+            data = {"date": today, "score": score}
+            try:
+                with open(self.high_score_file, "w") as f:
+                    json.dump(data, f)
+            except Exception:
+                pass
 
     def _generate_clouds(self):
         """Creates random initial clouds."""
@@ -123,34 +167,34 @@ class FlappyHandGame:
     def get_finger_position(self, img):
         """Detects hand and returns the Y position of the index finger tip."""
         img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        
+
         # NOTE: MediaPipe requires the RGB image, but the draw landmarks should happen on the BGR image (img)
         # to ensure the landmarks are visible on the camera feed.
         results = self.hands.process(img_rgb)
-        
+
         target_y = None
-        
+
         if results.multi_hand_landmarks:
             for hand_lms in results.multi_hand_landmarks:
                 # Draw skeleton on screen (on the original BGR image)
                 self.mp_draw.draw_landmarks(img, hand_lms, self.mp_hands.HAND_CONNECTIONS)
-                
+
                 # Get Index Finger Tip (Landmark 8)
                 y_norm = hand_lms.landmark[8].y
                 target_y = int(y_norm * self.height)
-                
+
         return target_y
 
     def update_physics(self, target_y):
         """Moves the bird and handles animation physics."""
         self.prev_bird_y = self.bird_y
-        
+
         if target_y is not None:
             # Smooth movement
             self.bird_y = int(self.bird_y + (target_y - self.bird_y) * self.SMOOTHING)
             # Clamp to screen, avoiding the ground area (last 40 pixels)
             self.bird_y = max(self.BIRD_RADIUS, min(self.height - 40 - self.BIRD_RADIUS, self.bird_y))
-        
+
         # If no hand is detected, the bird slowly drifts downwards slightly (Optional Gravity)
         # if target_y is None and self.game_active:
         #    self.bird_y = min(self.bird_y + 3, self.height - 40 - self.BIRD_RADIUS)
@@ -161,7 +205,7 @@ class FlappyHandGame:
         self.frame_count += 1
         # Difficulty scaling: Distance between pipes
         spawn_rate = 50 if self.score > 10 else 60
-        
+
         if self.frame_count % spawn_rate == 0:
             min_height = 80
             max_height = self.height - self.PIPE_GAP - 80
@@ -173,13 +217,13 @@ class FlappyHandGame:
         # Update Pipes
         for pipe in self.pipes:
             pipe[0] -= self.current_speed
-        
+
         # Remove off-screen pipes
         if self.pipes and self.pipes[0][0] < -self.PIPE_WIDTH:
             self.pipes.pop(0)
             self.score += 1
             self.flash_timer = 3 # Flash screen for 3 frames
-            
+
             # Difficulty Scaling: Speed up every 5 points
             if self.score % 5 == 0:
                 self.current_speed += 1
@@ -205,9 +249,9 @@ class FlappyHandGame:
             pipe_x = pipe[0]
             bottom_h = pipe[1]
             top_bottom_edge = bottom_h - self.PIPE_GAP
-            
+
             # Hitbox slightly smaller than visual bird for fairness
-            hitbox_r = self.BIRD_RADIUS - 4 
+            hitbox_r = self.BIRD_RADIUS - 4
 
             # Check X alignment
             if self.BIRD_X + hitbox_r > pipe_x and self.BIRD_X - hitbox_r < pipe_x + self.PIPE_WIDTH:
@@ -240,8 +284,8 @@ class FlappyHandGame:
         ground_y = self.height - 40
         cv2.rectangle(img, (0, ground_y), (self.width, self.height), self.COLOR_GROUND, -1)
         # Ground top border (Darker line)
-        cv2.line(img, (0, ground_y), (self.width, ground_y), (45, 60, 85), 3) 
-        
+        cv2.line(img, (0, ground_y), (self.width, ground_y), (45, 60, 85), 3)
+
         # Ground stripes logic
         for i in range(-40, self.width, 40):
             x = i - int(self.ground_offset)
@@ -255,7 +299,7 @@ class FlappyHandGame:
         for pipe in self.pipes:
             x, bottom_h = int(pipe[0]), int(pipe[1])
             top_bottom_edge = bottom_h - self.PIPE_GAP
-            
+
             # --- Top Pipe ---
             # Main body
             cv2.rectangle(img, (x, 0), (x + self.PIPE_WIDTH, top_bottom_edge), self.COLOR_PIPE, -1)
@@ -312,7 +356,7 @@ class FlappyHandGame:
         # Sine wave for wing flapping frequency
         self.wing_frame += 0.4
         flap_y = int(6 * math.sin(self.wing_frame))
-        
+
         wing_y_pos = self.bird_y + 5 + flap_y
         # Draw a small ellipse for the wing
         cv2.ellipse(img, (self.BIRD_X - 6, wing_y_pos), (10, 7), 0, 0, 360, self.COLOR_WING, -1)
@@ -321,7 +365,7 @@ class FlappyHandGame:
     def run(self):
         print("Game Running... Use your index finger to control the bird's vertical position.")
         print("Press 'Space' to Start/Stop, 'R' to Restart, 'Q' to Quit")
-        
+
         while True:
             success, img = self.cap.read()
             if not success or img is None:
@@ -329,19 +373,19 @@ class FlappyHandGame:
                 # Allow user to quit if camera fails completely
                 if cv2.waitKey(1) == ord('q'): break
                 continue
-            
+
             # Prepare Frame
             img = cv2.flip(img, 1) # Flip horizontally for selfie view
-            
+
             # Get Finger Position & Draw Landmarks (on BGR image 'img')
             target_y = self.get_finger_position(img)
-            
+
             # Store a copy of the camera feed with landmarks for blending
             camera_feed_with_landmarks = img.copy()
-            
+
             # Draw base visuals (Game environment)
             self.draw_background(img)
-            
+
             # Blend camera feed lightly so you can see your hand but focus on game
             # This makes the game "AR" by showing the user their tracked hand within the game scene.
             cv2.addWeighted(camera_feed_with_landmarks, 0.25, img, 0.75, 0, img)
@@ -351,31 +395,33 @@ class FlappyHandGame:
                 # MENU
                 self.update_physics(target_y)
                 self.draw_bird(img)
-                
+
                 # Update background elements even in menu
                 for cloud in self.clouds: cloud['x'] -= 0.5
-                
+
                 # Menu Text
-                cv2.putText(img, "FLAPPY GESTURE", (120, 180), cv2.FONT_HERSHEY_DUPLEX, 1.5, (0, 0, 0), 4)
-                cv2.putText(img, "FLAPPY GESTURE", (120, 180), cv2.FONT_HERSHEY_DUPLEX, 1.5, self.COLOR_PIPE_LIGHT, 2)
-                
+                cv2.putText(img, "viswanath", (180, 180), cv2.FONT_HERSHEY_DUPLEX, 1.5, (0, 0, 0), 4)
+                cv2.putText(img, "viswanath", (180, 180), cv2.FONT_HERSHEY_DUPLEX, 1.5, self.COLOR_PIPE_LIGHT, 2)
+
                 cv2.putText(img, "Show Index Finger to Control Bird", (150, 250), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,255,255), 2)
                 cv2.putText(img, "Press SPACE to Start", (170, 300), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,255,255), 2)
+                cv2.putText(img, f"Daily High Score: {self.daily_high_score}", (170, 350), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
 
             elif self.game_active:
                 # PLAY
                 self.update_physics(target_y)
                 self.generate_pipes()
                 self.update_game_objects()
-                
+
                 self.draw_pipes(img)
                 self.draw_bird(img)
-                
+
                 # Check Death
                 if self.check_collisions():
                     self.game_active = False
                     self.game_over = True
                     self.explode_particles()
+                    self.save_high_score(self.score)
 
                 # Score Flash
                 if self.flash_timer > 0:
@@ -383,7 +429,7 @@ class FlappyHandGame:
                     overlay[:] = (255, 255, 255)
                     cv2.addWeighted(overlay, 0.3, img, 0.7, 0, img)
                     self.flash_timer -= 1
-                
+
                 # Draw Score
                 cv2.putText(img, str(self.score), (self.width//2 - 15, 80), cv2.FONT_HERSHEY_DUPLEX, 2.5, (0,0,0), 5)
                 cv2.putText(img, str(self.score), (self.width//2 - 15, 80), cv2.FONT_HERSHEY_DUPLEX, 2.5, self.COLOR_BEAK, 2)
@@ -391,12 +437,12 @@ class FlappyHandGame:
             elif self.game_over:
                 # GAME OVER
                 self.draw_pipes(img) # Draw frozen pipes
-                
+
                 # Update and Draw Particles
                 self.particles = [p for p in self.particles if p.update()]
                 for p in self.particles:
                     p.draw(img)
-                
+
                 # Draw Dead Bird (Fall to ground)
                 if self.bird_y < self.height - 40 - self.BIRD_RADIUS:
                     self.bird_y += 10 # Fall to ground
@@ -406,7 +452,8 @@ class FlappyHandGame:
                 # Text
                 cv2.putText(img, "GAME OVER", (180, 200), cv2.FONT_HERSHEY_DUPLEX, 1.5, (0, 0, 150), 3)
                 cv2.putText(img, f"Score: {self.score}", (240, 260), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-                cv2.putText(img, "Press R to Restart", (200, 320), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+                cv2.putText(img, f"Daily High: {self.daily_high_score}", (210, 290), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
+                cv2.putText(img, "Press R to Restart", (200, 330), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
 
             # --- Input Handling ---
             key = cv2.waitKey(1)
